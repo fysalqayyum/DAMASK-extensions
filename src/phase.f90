@@ -64,6 +64,7 @@ module phase
     DAMAGE_ISOBRITTLE, &
     DAMAGE_ANISOBRITTLE, &
     DAMAGE_ISODUCTILE, &
+    DAMAGE_ISOBRITTLE_DAMASK2, &
     THERMAL_SOURCE_DISSIPATION, &
     THERMAL_SOURCE_EXTERNALHEAT, &
     CHEMICAL_REGULARSOLUTION, &
@@ -620,13 +621,36 @@ subroutine crystallite_orientations(co,ce)
     co, &
     ce
 
-  integer :: ph, en
+  integer :: ph, en, i
+  real(pREAL), dimension(3,3) :: R
 
 
   ph = material_ID_phase(co,ce)
   en = material_entry_phase(co,ce)
 
-  call phase_O(ph)%data(en)%fromMatrix(transpose(math_rotationalPart(mechanical_F_e(ph,en))))
+  R = math_rotationalPart(mechanical_F_e(ph,en))
+  ! The closed-form polar decomposition loses accuracy for strongly distorted elastic deformation gradients
+  ! (cells with a nearly vanished damage-degraded stiffness), and fromMatrix then stops the run with error 402.
+  ! Fall back to the Newton iteration R <- (R + R^-T)/2, which converges to the rotational part for any
+  ! non-singular F_e. The orientation only enters results and the reference-configuration push of tensors.
+  if (any(IEEE_is_NaN(R)) .or. dNeq(math_det33(R),1.0_pREAL,tol=1.0e-9_pREAL)) then
+    R = mechanical_F_e(ph,en)
+    if (math_det33(R) > 0.0_pREAL) then
+      do i = 1, 100
+        R = 0.5_pREAL*(R + transpose(math_inv33(R)))
+      end do
+    end if
+    ! An inverted or NaN F_e (det <= 0, only seen in cells whose damage-degraded stiffness has nearly vanished)
+    ! has no proper rotational part: keep the last orientation of the cell instead of stopping the run.
+    if (any(IEEE_is_NaN(R)) .or. dNeq(math_det33(R),1.0_pREAL,tol=1.0e-9_pREAL)) then
+      !$OMP CRITICAL (orientation_warning)
+      print'(1x,a,i0,a,i0,a,i0,a,es12.4)', 'crystallite_orientations: orientation of phase ',ph,' entry ',en, &
+        ' (cell ',ce,') kept; det(F_e) = ', math_det33(mechanical_F_e(ph,en))
+      !$OMP END CRITICAL (orientation_warning)
+      return
+    end if
+  end if
+  call phase_O(ph)%data(en)%fromMatrix(transpose(R))
 
 end subroutine crystallite_orientations
 

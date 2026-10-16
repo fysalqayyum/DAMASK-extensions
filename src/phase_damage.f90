@@ -35,6 +35,29 @@ submodule(phase) damage
       logical, dimension(:), allocatable :: mySources
     end function isoductile_init
 
+    module function isobrittle_damask2_init() result(mySources)
+      logical, dimension(:), allocatable :: mySources
+    end function isobrittle_damask2_init
+
+    module subroutine isobrittle_damask2_deltaState(C, Fe, ph, en)
+      integer, intent(in) :: ph,en
+      real(pREAL),  intent(in), dimension(3,3) :: &
+        Fe
+      real(pREAL),  intent(in), dimension(6,6) :: &
+        C
+    end subroutine isobrittle_damask2_deltaState
+
+    module function isobrittle_damask2_f_phi(phi,ph,en) result(f)
+      real(pREAL), intent(in) :: phi
+      integer,     intent(in) :: ph,en
+      real(pREAL) :: f
+    end function isobrittle_damask2_f_phi
+
+    module subroutine isobrittle_damask2_result(phase,group)
+      integer,          intent(in) :: phase
+      character(len=*), intent(in) :: group
+    end subroutine isobrittle_damask2_result
+
 
     module subroutine isobrittle_deltaState(C, Fe, ph, en)
       integer, intent(in) :: ph,en
@@ -135,6 +158,7 @@ module subroutine damage_init()
   where(isobrittle_init()  ) damage_type = DAMAGE_ISOBRITTLE
   where(anisobrittle_init()) damage_type = DAMAGE_ANISOBRITTLE
   where(isoductile_init()  ) damage_type = DAMAGE_ISODUCTILE
+  where(isobrittle_damask2_init()) damage_type = DAMAGE_ISOBRITTLE_DAMASK2
   phase_damage_maxSizeDotState = maxval(damageState%sizeDotState)
 
   if (damage_active) then
@@ -183,7 +207,7 @@ module function phase_damage_C66(C66,ph,en) result(C66_degraded)
 
 
   damageType: select case (damage_type(ph))
-    case (DAMAGE_ISOBRITTLE, DAMAGE_ISODUCTILE) damageType
+    case (DAMAGE_ISOBRITTLE, DAMAGE_ISODUCTILE, DAMAGE_ISOBRITTLE_DAMASK2) damageType
       C66_degraded = C66 * damage_phi(ph,en)**2
     case default damageType
       C66_degraded = C66
@@ -238,6 +262,8 @@ module function phase_f_phi(phi,co,ce) result(f)
     case(DAMAGE_ISODUCTILE)
       f = 1.0_pREAL &
         - phi*damageState(ph)%state(1,en)                                                            ! identical to DAMASK2 source_damage_isoDuctile_getRateAndItsTangent
+    case(DAMAGE_ISOBRITTLE_DAMASK2)
+      f = isobrittle_damask2_f_phi(phi,ph,en)                                                        ! identical to DAMASK2 source_damage_isoBrittle_getRateAndItsTangent
     case default
       f = 0.0_pREAL
   end select
@@ -349,7 +375,7 @@ module subroutine damage_restartWrite(groupHandle,ph)
 
 
   select case(damage_type(ph))
-    case(DAMAGE_ISOBRITTLE,DAMAGE_ANISOBRITTLE,DAMAGE_ISODUCTILE)
+    case(DAMAGE_ISOBRITTLE,DAMAGE_ANISOBRITTLE,DAMAGE_ISODUCTILE,DAMAGE_ISOBRITTLE_DAMASK2)
       call HDF5_write(damageState(ph)%state,groupHandle,'omega_damage')
   end select
 
@@ -363,7 +389,7 @@ module subroutine damage_restartRead(groupHandle,ph)
 
 
   select case(damage_type(ph))
-    case(DAMAGE_ISOBRITTLE,DAMAGE_ANISOBRITTLE,DAMAGE_ISODUCTILE)
+    case(DAMAGE_ISOBRITTLE,DAMAGE_ANISOBRITTLE,DAMAGE_ISODUCTILE,DAMAGE_ISOBRITTLE_DAMASK2)
   call HDF5_read(damageState(ph)%state0,groupHandle,'omega_damage')
   end select
 
@@ -393,6 +419,9 @@ module subroutine damage_result(group,ph)
 
     case (DAMAGE_ISODUCTILE) sourceType
       call isoductile_result(ph,group//'damage/')
+
+    case (DAMAGE_ISOBRITTLE_DAMASK2) sourceType
+      call isobrittle_damask2_result(ph,group//'damage/')
 
   end select sourceType
 
@@ -485,6 +514,16 @@ function phase_damage_deltaState(Fe, ph, en) result(status)
 
     case (DAMAGE_ISOBRITTLE) sourceType
       call isobrittle_deltaState(phase_homogenizedC66(ph,en), Fe, ph,en)
+      if (any(IEEE_is_NaN(damageState(ph)%deltaState(:,en)))) status = STATUS_FAIL_PHASE_DAMAGE_DELTASTATE
+      if (status == STATUS_OK) then
+        myOffset = damageState(ph)%offsetDeltaState
+        mySize   = damageState(ph)%sizeDeltaState
+        damageState(ph)%state(myOffset + 1: myOffset + mySize,en) = &
+        damageState(ph)%state(myOffset + 1: myOffset + mySize,en) + damageState(ph)%deltaState(1:mySize,en)
+      end if
+
+    case (DAMAGE_ISOBRITTLE_DAMASK2) sourceType
+      call isobrittle_damask2_deltaState(phase_homogenizedC66(ph,en), Fe, ph,en)
       if (any(IEEE_is_NaN(damageState(ph)%deltaState(:,en)))) status = STATUS_FAIL_PHASE_DAMAGE_DELTASTATE
       if (status == STATUS_OK) then
         myOffset = damageState(ph)%offsetDeltaState
