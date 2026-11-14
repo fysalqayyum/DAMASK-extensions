@@ -25,6 +25,13 @@
 !> "identical to DAMASK2 source_damage_isoDuctile_getRateAndItsTangent", so the
 !> constitutive response here is DAMASK2's, unchanged.
 !>
+!> BRANCH local-gradient-damage: if a phase sets l_c > 0, the update becomes
+!>     dphi/dt = f(phi) + div(D grad phi),   D = tr(K)/(3 mu),  K = l_c**2 I
+!> integrated explicitly (conservative differences, harmonic-mean face diffusivity,
+!> sub-steps inside the stability limit). No global solve, so a failed cell cannot make
+!> an operator singular. Phases with l_c = 0 are no-flux and stay purely local; with
+!> l_c = 0 everywhere the code path is the unchanged local update below.
+!>
 !> CAVEAT, to be stated in any publication using this module: a local damage model
 !> with softening is mesh dependent. Refining the grid narrows the damage band toward
 !> a single cell and drives the dissipated fracture energy toward zero. This module
@@ -69,6 +76,15 @@ module grid_damage_local
 
   type(tNumerics) :: num
 
+  ! Optional gradient regularisation (branch local-gradient-damage):
+  !   dphi/dt = f(phi) + div(D grad phi),  D = tr(K)/(3 mu),  K = l_c**2 I (phase_K_phi)
+  ! solved explicitly with conservative 5/7-point differences on the periodic grid,
+  ! face diffusivity = harmonic mean of the two cells (zero if either cell has l_c = 0,
+  ! so a phase with l_c = 0 is a no-flux boundary and keeps the purely local update).
+  ! Active only if some cell has D > 0; otherwise the update is the unchanged local one.
+  logical :: gradient_active = .false.
+  real(pREAL), dimension(:,:,:), allocatable :: Dcell
+
   real(pREAL), dimension(:,:,:), allocatable :: &
     phi, &                                                                                          !< current damage field
     phi_lastInc, &                                                                                  !< field of previous increment
@@ -97,7 +113,7 @@ subroutine grid_damage_local_init(num_grid_damage)
   print'(/,1x,a)', '<<<+-  grid_local_damage init  -+>>>'
 
   print'(/,1x,a)', 'local (per-cell) damage, reproducing DAMASK 2.0.3 `damage local`'
-  print'(  1x,a)', 'no gradient term, no length scale -- see grid_damage_local.f90 header'
+  print'(  1x,a)', 'optional gradient term div(K grad phi)/mu if l_c > 0 (branch local-gradient-damage)'
 
   if (.not. homogenization_damage_active()) call IO_error(501,ext_msg='damage')
 
@@ -148,7 +164,86 @@ subroutine grid_damage_local_init(num_grid_damage)
 
   call homogenization_set_phi(reshape(phi,[product(cells(1:2))*cells3]))
 
+  allocate(Dcell(cells(1),cells(2),cells3), source=0.0_pREAL)
+  call damage_local_diffusivity()
+  if (gradient_active) then
+    if (worldsize /= 1_MPI_INTEGER_KIND) &
+      call IO_error(301,ext_msg='gradient-regularised local damage needs a single MPI rank')
+    print'(/,1x,a,es12.4,a)', 'gradient regularisation active: max D = ', maxval(Dcell), ' m^2/s'
+    print'(  1x,a,i0,a,i0)', 'cells with D > 0: ', count(Dcell > 0.0_pREAL), ' of ', size(Dcell)
+  end if
+  flush(IO_STDOUT)
+
 end subroutine grid_damage_local_init
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief Cell diffusivity D = tr(K)/(3 mu) from the phase damage keys l_c and mu.
+!--------------------------------------------------------------------------------------------------
+subroutine damage_local_diffusivity()
+
+  integer :: i, j, k, ce
+  real(pREAL) :: mu, D
+  real(pREAL), dimension(3,3) :: K
+
+
+  ce = 0
+  do k = 1, cells3;  do j = 1, cells(2);  do i = 1, cells(1)
+    ce = ce + 1
+    K  = homogenization_K_phi(ce)
+    mu = homogenization_mu_phi(ce)
+    D  = 0.0_pREAL
+    if (mu > 0.0_pREAL) D = (K(1,1)+K(2,2)+K(3,3))/(3.0_pREAL*mu)
+    if (.not. (D >= 0.0_pREAL .and. D < huge(1.0_pREAL))) D = 0.0_pREAL                            ! NaN/Inf guard
+    Dcell(i,j,k) = D
+  end do; end do; end do
+  gradient_active = any(Dcell > 0.0_pREAL)
+
+end subroutine damage_local_diffusivity
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief div(D grad phi) with periodic neighbours and harmonic-mean face diffusivities.
+!--------------------------------------------------------------------------------------------------
+subroutine damage_local_divflux(p,L)
+
+  real(pREAL), dimension(cells(1),cells(2),cells3), intent(in)  :: p
+  real(pREAL), dimension(cells(1),cells(2),cells3), intent(out) :: L
+
+  integer :: i, j, k, ip, im, jp, jm, kp, km
+  real(pREAL) :: h1, h2, h3
+
+
+  h1 = (geomSize(1)/real(cells(1),pREAL))**2
+  h2 = (geomSize(2)/real(cells(2),pREAL))**2
+  h3 = (geomSize(3)/real(cells(3),pREAL))**2
+  L = 0.0_pREAL
+  do k = 1, cells3;  do j = 1, cells(2);  do i = 1, cells(1)
+    if (Dcell(i,j,k) <= 0.0_pREAL) cycle
+    ip = modulo(i,cells(1))+1;  im = modulo(i-2,cells(1))+1
+    jp = modulo(j,cells(2))+1;  jm = modulo(j-2,cells(2))+1
+    L(i,j,k) = ( hm(Dcell(i,j,k),Dcell(ip,j,k))*(p(ip,j,k)-p(i,j,k)) &
+               - hm(Dcell(i,j,k),Dcell(im,j,k))*(p(i,j,k)-p(im,j,k)) )/h1 &
+             + ( hm(Dcell(i,j,k),Dcell(i,jp,k))*(p(i,jp,k)-p(i,j,k)) &
+               - hm(Dcell(i,j,k),Dcell(i,jm,k))*(p(i,j,k)-p(i,jm,k)) )/h2
+    if (cells(3) > 1) then
+      kp = modulo(k,cells(3))+1;  km = modulo(k-2,cells(3))+1
+      L(i,j,k) = L(i,j,k) &
+               + ( hm(Dcell(i,j,k),Dcell(i,j,kp))*(p(i,j,kp)-p(i,j,k)) &
+                 - hm(Dcell(i,j,k),Dcell(i,j,km))*(p(i,j,k)-p(i,j,km)) )/h3
+    end if
+  end do; end do; end do
+
+  contains
+
+  pure function hm(a,b)
+    real(pREAL), intent(in) :: a, b
+    real(pREAL) :: hm
+    hm = 0.0_pREAL
+    if (a > 0.0_pREAL .and. b > 0.0_pREAL) hm = 2.0_pREAL*a*b/(a+b)
+  end function hm
+
+end subroutine damage_local_divflux
 
 
 !--------------------------------------------------------------------------------------------------
@@ -171,7 +266,8 @@ function grid_damage_local_solution(Delta_t) result(solution)
   integer :: i, j, k, ce
   real(pREAL) :: phi_min_, phi_max_, stagNorm
   real(pREAL) :: t_remain, dt_sub, dt_sub_safe, floor_tol
-  real(pREAL), dimension(cells(1),cells(2),cells3) :: phi_dot
+  real(pREAL), dimension(cells(1),cells(2),cells3) :: phi_dot, divflux
+  real(pREAL) :: dt_diff, invh2
   integer(MPI_INTEGER_KIND) :: err_MPI
 
 
@@ -179,8 +275,17 @@ function grid_damage_local_solution(Delta_t) result(solution)
 ! Sub-step the forward-Euler update.  phi_dot = f(phi) = 1 - phi*D is evaluated at the
 ! current phi and integrated with the largest safe sub-step that keeps every cell above
 ! phi_min.  This is mathematically equivalent to DAMASK 2's damage_local inner loop.
+! With l_c > 0 the term div(D grad phi) is added and the sub-step is also limited by the
+! explicit stability bound dt <= 0.9/(2 D_max sum_d 1/h_d**2).
 !-----------------------------------------------------------------------------------------------
-  phi = phi_lastInc                                                                               ! start from last-increment field
+  dt_diff = huge(1.0_pREAL)
+  if (gradient_active) then
+    call damage_local_diffusivity()
+    invh2 = (real(cells(1),pREAL)/geomSize(1))**2 + (real(cells(2),pREAL)/geomSize(2))**2
+    if (cells(3) > 1) invh2 = invh2 + (real(cells(3),pREAL)/geomSize(3))**2
+    if (maxval(Dcell) > 0.0_pREAL) dt_diff = 0.9_pREAL/(2.0_pREAL*maxval(Dcell)*invh2)
+  end if
+  phi = phi_lastInc                                                                              ! start from last-increment field
   t_remain = Delta_t
   floor_tol = 100.0_pREAL*epsilon(1.0_pREAL)
   do while (t_remain > 0.0_pREAL)
@@ -191,6 +296,10 @@ function grid_damage_local_solution(Delta_t) result(solution)
       ce = ce + 1
       phi_dot(i,j,k) = homogenization_f_phi(phi(i,j,k),ce)
     end do; end do; end do
+    if (gradient_active) then
+      call damage_local_divflux(phi,divflux)
+      phi_dot = phi_dot + divflux
+    end if
 
     ! A cell already at the residual-stiffness floor must not constrain the
     ! next safe step to zero.  Freeze only further degradation; retain a
@@ -200,7 +309,9 @@ function grid_damage_local_solution(Delta_t) result(solution)
     end where
 
     ! find largest sub-step that keeps every cell >= phi_min
+    ! (and, with the gradient term, inside the explicit diffusion stability limit)
     dt_sub = t_remain
+    if (gradient_active) dt_sub = min(dt_sub, dt_diff)
     do k = 1, cells3;  do j = 1, cells(2);  do i = 1, cells(1)
       if (phi_dot(i,j,k) < 0.0_pREAL .and. phi(i,j,k) > num%phi_min + floor_tol) then
         dt_sub_safe = (num%phi_min - phi(i,j,k)) / phi_dot(i,j,k)
