@@ -184,16 +184,16 @@ subroutine damage_local_diffusivity()
 
   integer :: i, j, k, ce
   real(pREAL) :: mu, D
-  real(pREAL), dimension(3,3) :: K
+  real(pREAL), dimension(3,3) :: Kmat
 
 
   ce = 0
   do k = 1, cells3;  do j = 1, cells(2);  do i = 1, cells(1)
     ce = ce + 1
-    K  = homogenization_K_phi(ce)
+    Kmat = homogenization_K_phi(ce)
     mu = homogenization_mu_phi(ce)
     D  = 0.0_pREAL
-    if (mu > 0.0_pREAL) D = (K(1,1)+K(2,2)+K(3,3))/(3.0_pREAL*mu)
+    if (mu > 0.0_pREAL) D = (Kmat(1,1)+Kmat(2,2)+Kmat(3,3))/(3.0_pREAL*mu)
     if (.not. (D >= 0.0_pREAL .and. D < huge(1.0_pREAL))) D = 0.0_pREAL                            ! NaN/Inf guard
     Dcell(i,j,k) = D
   end do; end do; end do
