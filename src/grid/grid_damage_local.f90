@@ -318,6 +318,10 @@ function grid_damage_local_solution(Delta_t) result(solution)
         if (dt_sub_safe < dt_sub) dt_sub = dt_sub_safe
       end if
     end do; end do; end do
+    ! With the gradient term a cell at the floor is lifted just above it by diffusion from its
+    ! neighbours, and the limiter above then drives dt_sub towards zero (endless loop, G1/G4
+    ! screen runs 2026-11-14). Floor the sub-step; the clamp below keeps phi >= phi_min.
+    if (gradient_active) dt_sub = min(t_remain, max(dt_sub, 1.0e-6_pREAL*Delta_t))
 
     ! advance phi by dt_sub
     ce = 0
