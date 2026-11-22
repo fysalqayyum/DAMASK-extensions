@@ -191,10 +191,9 @@ module subroutine phase_hooke_SandItsTangents(S, dS_dFe, dS_dFi, &
     i, j
 
 
-  C66 = phase_damage_C66(phase_homogenizedC66(ph,en),ph,en)
-  C = math_Voigt66to3333_stiffness(C66)
-
   E = 0.5_pREAL*(matmul(transpose(Fe),Fe)-math_I3)                                                  !< Green-Lagrange strain in eigenstrain configuration
+  C66 = phase_damage_C66_E(phase_homogenizedC66(ph,en),matmul(matmul(transpose(Fi),E),Fi),ph,en)    ! strain-dependent only for a split damage law
+  C = math_Voigt66to3333_stiffness(C66)
   S = math_Voigt6to33_stress(matmul(C66,math_33toVoigt6_strain(matmul(matmul(transpose(Fi),E),Fi))))!< 2PK stress in lattice configuration in work conjugate with GL strain pulled back to lattice configuration
 
   do i =1,3; do j=1,3

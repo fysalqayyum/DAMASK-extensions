@@ -58,6 +58,11 @@ submodule(phase) damage
       character(len=*), intent(in) :: group
     end subroutine isobrittle_damask2_result
 
+    module function isobrittle_damask2_split(ph) result(split)
+      integer, intent(in) :: ph
+      logical :: split
+    end function isobrittle_damask2_split
+
 
     module subroutine isobrittle_deltaState(C, Fe, ph, en)
       integer, intent(in) :: ph,en
@@ -214,6 +219,50 @@ module function phase_damage_C66(C66,ph,en) result(C66_degraded)
   end select damageType
 
 end function phase_damage_C66
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief Degraded elasticity matrix that may depend on the strain E (lattice configuration).
+!> @details For isobrittle_damask2 with `split: volumetric-deviatoric` (Amor et al. 2009, isotropic C):
+!> C_eff = phi**2 (K H(trE) I(x)I + 2G P_dev) + K H(-trE) I(x)I, so S = C_eff : E exactly and the
+!> existing Hooke tangent applies piecewise. Otherwise identical to phase_damage_C66.
+!--------------------------------------------------------------------------------------------------
+module function phase_damage_C66_E(C66,E,ph,en) result(C66_degraded)
+
+  real(pREAL), dimension(6,6), intent(in)  :: C66
+  real(pREAL), dimension(3,3), intent(in)  :: E
+  integer,                     intent(in)  :: ph,en
+  real(pREAL), dimension(6,6) :: C66_degraded
+
+  real(pREAL), dimension(6,6) :: vol, dev
+  real(pREAL) :: K, G, g_phi
+  integer :: i
+
+
+  if (damage_type(ph) == DAMAGE_ISOBRITTLE_DAMASK2) then
+    if (isobrittle_damask2_split(ph)) then
+      K = (C66(1,1)+2.0_pREAL*C66(1,2))/3.0_pREAL
+      G = C66(4,4)
+      g_phi = damage_phi(ph,en)**2
+      vol = 0.0_pREAL
+      vol(1:3,1:3) = 1.0_pREAL
+      dev = 0.0_pREAL
+      do i = 1,3
+        dev(i,1:3) = -2.0_pREAL*G/3.0_pREAL
+        dev(i,i)   =  4.0_pREAL*G/3.0_pREAL
+        dev(i+3,i+3) = G                                                                            ! engineering shear strain in Voigt notation
+      end do
+      if (math_trace33(E) > 0.0_pREAL) then
+        C66_degraded = g_phi*(K*vol + dev)
+      else
+        C66_degraded = g_phi*dev + K*vol
+      end if
+      return
+    end if
+  end if
+  C66_degraded = phase_damage_C66(C66,ph,en)
+
+end function phase_damage_C66_E
 
 
 !--------------------------------------------------------------------------------------------------

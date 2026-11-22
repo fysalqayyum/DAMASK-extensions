@@ -341,6 +341,13 @@ module phase
       real(pREAL), dimension(6,6) :: C66_degraded
     end function phase_damage_C66
 
+    module function phase_damage_C66_E(C66,E,ph,en) result(C66_degraded)
+      real(pREAL), dimension(6,6), intent(in)  :: C66
+      real(pREAL), dimension(3,3), intent(in)  :: E
+      integer,                     intent(in)  :: ph,en
+      real(pREAL), dimension(6,6) :: C66_degraded
+    end function phase_damage_C66_E
+
     module function phase_f_phi(phi,co,ce) result(f)
       integer, intent(in) :: ce,co
       real(pREAL), intent(in) :: &
