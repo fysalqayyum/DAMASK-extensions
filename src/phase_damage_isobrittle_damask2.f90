@@ -22,8 +22,8 @@ submodule(phase:damage) isobrittle_damask2
     real(pREAL) :: &
       W_crit, &                                                                                     !< critical elastic strain energy density
       N                                                                                             !< exponent of the (1-phi) term
-    logical :: &
-      split = .false.                                                                               !< volumetric-deviatoric (Amor 2009) split of driver and degradation
+    integer :: &
+      split = 0                                                                                     !< 0 none, 1 volumetric-deviatoric (Amor 2009), 2 spectral (Miehe 2010)
     character(len=pSTRLEN), allocatable, dimension(:) :: &
       output
   end type tParameters
@@ -79,11 +79,15 @@ module function isobrittle_damask2_init() result(mySources)
         prm%N      = src%get_asReal('N')
         select case (src%get_asStr('split',defaultVal='none'))
           case ('none')
-            prm%split = .false.
+            prm%split = 0
           case ('volumetric-deviatoric')
-            prm%split = .true.
+            prm%split = 1
             print'(1x,a)', 'volumetric-deviatoric split (Amor et al. 2009): driver = K<tr E>+^2 + 2G dev E:dev E,'
             print'(1x,a)', 'degradation phi**2 on the tensile volumetric and the deviatoric parts only; isotropic C assumed'
+          case ('spectral')
+            prm%split = 2
+            print'(1x,a)', 'spectral split (Miehe et al. 2010): driver = lambda<tr E>+^2 + 2mu sum<E_i>+^2,'
+            print'(1x,a)', 'degradation phi**2 on the tensile volumetric and tensile principal parts only; isotropic C assumed'
           case default
             extmsg = trim(extmsg)//' split'
         end select
@@ -134,6 +138,8 @@ module subroutine isobrittle_damask2_deltaState(C, Fe, ph,en)
     epsilon
   real(pREAL), dimension(3,3) :: &
     E, E_dev
+  real(pREAL), dimension(3) :: &
+    E_i
   real(pREAL) :: &
     r_W, K, G, trE
 
@@ -143,12 +149,17 @@ module subroutine isobrittle_damask2_deltaState(C, Fe, ph,en)
 
   associate(prm => param(ph), stt => state(ph), dlt => deltaState(ph))
 
-    if (prm%split) then
+    if (prm%split == 1) then
       K = (C(1,1)+2.0_pREAL*C(1,2))/3.0_pREAL
       G = C(4,4)
       trE = math_trace33(E)
       E_dev = E - trE/3.0_pREAL*math_I3
       r_W = 2.0_pREAL*(K*max(trE,0.0_pREAL)**2 + 2.0_pREAL*G*sum(E_dev*E_dev))/prm%W_crit         ! eps:C:eps = K trE^2 + 2G dev:dev (isotropic); compressive volumetric part removed
+    elseif (prm%split == 2) then
+      trE = math_trace33(E)
+      E_i = math_eigvalsh33(E)
+      r_W = 2.0_pREAL*(C(1,2)*max(trE,0.0_pREAL)**2 &
+                     + 2.0_pREAL*C(4,4)*sum(max(E_i,0.0_pREAL)**2))/prm%W_crit                     ! eps:C:eps = lambda trE^2 + 2mu sum E_i^2 (isotropic); compressive parts removed
     else
       r_W = 2.0_pREAL*dot_product(epsilon,matmul(C,epsilon))/prm%W_crit
     end if
@@ -176,12 +187,12 @@ end function isobrittle_damask2_f_phi
 
 
 !--------------------------------------------------------------------------------------------------
-!> @brief Whether the phase uses the volumetric-deviatoric split.
+!> @brief Split mode of the phase: 0 none, 1 volumetric-deviatoric, 2 spectral.
 !--------------------------------------------------------------------------------------------------
 module function isobrittle_damask2_split(ph) result(split)
 
   integer, intent(in) :: ph
-  logical :: split
+  integer :: split
 
 
   split = param(ph)%split

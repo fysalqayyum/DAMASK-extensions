@@ -60,7 +60,7 @@ submodule(phase) damage
 
     module function isobrittle_damask2_split(ph) result(split)
       integer, intent(in) :: ph
-      logical :: split
+      integer :: split
     end function isobrittle_damask2_split
 
 
@@ -240,7 +240,7 @@ module function phase_damage_C66_E(C66,E,ph,en) result(C66_degraded)
 
 
   if (damage_type(ph) == DAMAGE_ISOBRITTLE_DAMASK2) then
-    if (isobrittle_damask2_split(ph)) then
+    if (isobrittle_damask2_split(ph) == 1) then
       K = (C66(1,1)+2.0_pREAL*C66(1,2))/3.0_pREAL
       G = C66(4,4)
       g_phi = damage_phi(ph,en)**2
@@ -263,6 +263,84 @@ module function phase_damage_C66_E(C66,E,ph,en) result(C66_degraded)
   C66_degraded = phase_damage_C66(C66,ph,en)
 
 end function phase_damage_C66_E
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief Whether the phase uses the spectral split (stress and tangent from phase_damage_spectral_SC).
+!--------------------------------------------------------------------------------------------------
+module function phase_damage_spectral(ph) result(spectral)
+
+  integer, intent(in) :: ph
+  logical :: spectral
+
+
+  spectral = .false.
+  if (damage_type(ph) == DAMAGE_ISOBRITTLE_DAMASK2) spectral = isobrittle_damask2_split(ph) == 2
+
+end function phase_damage_spectral
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief 2PK stress and its tangent dS/dE for the spectral split (Miehe et al. 2010, isotropic C).
+!> @details psi = phi**2 psi+ + psi-, psi+- = lambda/2 <trE>+-^2 + mu sum <E_i>+-^2, so
+!> S = lambda w_v trE I + sum_i 2mu w_i E_i n_i(x)n_i with w = phi**2 for positive, 1 for negative
+!> arguments. Tangent: lambda w_v I(x)I + sum_i 2mu w_i N_i(x)N_i + sum_{i/=j} theta_ij M_ij(x)M_ij,
+!> N_i = n_i(x)n_i, M_ij = sym(n_i(x)n_j), theta_ij = (g_i-g_j)/(E_i-E_j) with g_i = 2mu w_i E_i
+!> (mean slope for equal eigenvalues). Lambda = C66(1,2), mu = C66(4,4).
+!--------------------------------------------------------------------------------------------------
+module subroutine phase_damage_spectral_SC(C66,E,ph,en,S,C)
+
+  real(pREAL), dimension(6,6),     intent(in)  :: C66
+  real(pREAL), dimension(3,3),     intent(in)  :: E
+  integer,                         intent(in)  :: ph,en
+  real(pREAL), dimension(3,3),     intent(out) :: S
+  real(pREAL), dimension(3,3,3,3), intent(out) :: C
+
+  real(pREAL), dimension(3)   :: E_i, w, g, dg
+  real(pREAL), dimension(3,3) :: v, N_i, M_ij
+  real(pREAL) :: lambda, mu, g_phi, w_v, trE, theta, tol
+  integer :: i, j, k, l, m
+
+
+  lambda = C66(1,2)
+  mu     = C66(4,4)
+  g_phi  = damage_phi(ph,en)**2
+
+  call math_eigh33(E_i,v,E)
+  trE = math_trace33(E)
+  w_v = merge(g_phi,1.0_pREAL,trE > 0.0_pREAL)
+  w   = merge(g_phi,1.0_pREAL,E_i > 0.0_pREAL)
+  g   = 2.0_pREAL*mu*w*E_i
+  dg  = 2.0_pREAL*mu*w
+  tol = 1.0e-12_pREAL*maxval(abs(E_i))
+
+  S = lambda*w_v*trE*math_I3
+  do k = 1,3; do l = 1,3; do i = 1,3; do j = 1,3
+    C(i,j,k,l) = lambda*w_v*math_I3(i,j)*math_I3(k,l)
+  end do; end do; end do; end do
+
+  do m = 1,3
+    N_i = math_outer(v(1:3,m),v(1:3,m))
+    S = S + g(m)*N_i
+    do k = 1,3; do l = 1,3
+      C(1:3,1:3,k,l) = C(1:3,1:3,k,l) + dg(m)*N_i*N_i(k,l)
+    end do; end do
+  end do
+
+  do m = 1,3; do i = 1,3
+    if (i == m) cycle
+    if (abs(E_i(m)-E_i(i)) > tol) then
+      theta = (g(m)-g(i))/(E_i(m)-E_i(i))
+    else
+      theta = 0.5_pREAL*(dg(m)+dg(i))
+    end if
+    M_ij = 0.5_pREAL*(math_outer(v(1:3,m),v(1:3,i)) + math_outer(v(1:3,i),v(1:3,m)))
+    do k = 1,3; do l = 1,3
+      C(1:3,1:3,k,l) = C(1:3,1:3,k,l) + theta*M_ij*M_ij(k,l)
+    end do; end do
+  end do; end do
+
+end subroutine phase_damage_spectral_SC
 
 
 !--------------------------------------------------------------------------------------------------
