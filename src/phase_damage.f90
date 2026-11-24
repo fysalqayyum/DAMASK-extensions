@@ -7,7 +7,8 @@ submodule(phase) damage
   type :: tDamageParameters
     real(pREAL) :: &
       mu = 0.0_pREAL, &                                                                             !< viscosity
-      l_c = 0.0_pREAL                                                                               !< characteristic length
+      l_c = 0.0_pREAL, &                                                                            !< characteristic length
+      k_res = 0.0_pREAL                                                                             !< residual stiffness fraction of the fully damaged phase
   end type tDamageParameters
 
   integer :: phase_damage_maxSizeDotState
@@ -148,10 +149,12 @@ module subroutine damage_init()
 
       param(ph)%mu = damage%get_asReal('mu')
       param(ph)%l_c = damage%get_asReal('l_c')
+      param(ph)%k_res = damage%get_asReal('k_res',defaultVal=0.0_pREAL)
 
       ! sanity checks
       if (param(ph)%mu  < 0.0_pREAL)  extmsg = trim(extmsg)//' mu'
       if (param(ph)%l_c < 0.0_pREAL)  extmsg = trim(extmsg)//' l_c'
+      if (param(ph)%k_res < 0.0_pREAL .or. param(ph)%k_res >= 1.0_pREAL)  extmsg = trim(extmsg)//' k_res'
       if (extmsg /= '') call IO_error(211,ext_msg=trim(extmsg))
 
     end if
@@ -213,7 +216,7 @@ module function phase_damage_C66(C66,ph,en) result(C66_degraded)
 
   damageType: select case (damage_type(ph))
     case (DAMAGE_ISOBRITTLE, DAMAGE_ISODUCTILE, DAMAGE_ISOBRITTLE_DAMASK2) damageType
-      C66_degraded = C66 * damage_phi(ph,en)**2
+      C66_degraded = C66 * damage_g(ph,en)
     case default damageType
       C66_degraded = C66
   end select damageType
@@ -243,7 +246,7 @@ module function phase_damage_C66_E(C66,E,ph,en) result(C66_degraded)
     if (isobrittle_damask2_split(ph) == 1) then
       K = (C66(1,1)+2.0_pREAL*C66(1,2))/3.0_pREAL
       G = C66(4,4)
-      g_phi = damage_phi(ph,en)**2
+      g_phi = damage_g(ph,en)
       vol = 0.0_pREAL
       vol(1:3,1:3) = 1.0_pREAL
       dev = 0.0_pREAL
@@ -304,7 +307,7 @@ module subroutine phase_damage_spectral_SC(C66,E,ph,en,S,C)
 
   lambda = C66(1,2)
   mu     = C66(4,4)
-  g_phi  = damage_phi(ph,en)**2
+  g_phi  = damage_g(ph,en)
 
   call math_eigh33(E_i,v,E)
   trE = math_trace33(E)
@@ -706,6 +709,24 @@ module subroutine phase_set_phi(phi,co,ce)
 end subroutine phase_set_phi
 
 
+!--------------------------------------------------------------------------------------------------
+!> @brief Stiffness degradation g(phi) = (1-k_res) phi**2 + k_res (k_res: residual stiffness fraction of
+!> the phase, default 0, which gives the original phi**2 exactly).
+!--------------------------------------------------------------------------------------------------
+function damage_g(ph,en) result(g)
+
+  integer, intent(in) :: ph, en
+  real(pREAL) :: g
+
+
+  g = (1.0_pREAL-param(ph)%k_res)*damage_phi(ph,en)**2 + param(ph)%k_res
+
+end function damage_g
+
+
+!--------------------------------------------------------------------------------------------------
+!> @brief Return the damage phase field (phi) of the given entry.
+!--------------------------------------------------------------------------------------------------
 module function damage_phi(ph,en) result(phi)
 
   integer, intent(in) :: ph, en
