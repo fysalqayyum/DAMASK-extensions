@@ -13,6 +13,9 @@
 !> (DAMASK2 `isobrittle_atol`). Stiffness degradation C*phi**2 as DAMASK2
 !> `(stiffness_degradation) damage`. Intended for use with `solver: {damage: local}`
 !> (grid_damage_local.f90, the DAMASK2 `damage local` update).
+!> Optional onset threshold `W_0` (Pa = J/m^3, default 0): r = <2 psi_drive - W_0>_+ / W_crit, so the material is
+!> undamaged (phi = 1 is the local equilibrium) until 2 psi_drive exceeds W_0 (elastic stage, as in AT1-type
+!> phase-field models); W_0 = 0 reproduces the original law exactly.
 !> eps : C : eps is the full tensor contraction, evaluated in Voigt notation with engineering
 !> shear strains (math_33toVoigt6_strain), identical to DAMASK2's Mandel-Mandel product.
 !--------------------------------------------------------------------------------------------------
@@ -21,6 +24,7 @@ submodule(phase:damage) isobrittle_damask2
   type :: tParameters
     real(pREAL) :: &
       W_crit, &                                                                                     !< critical elastic strain energy density
+      W_0, &                                                                                        !< onset threshold of 2 psi_drive (default 0)
       N                                                                                             !< exponent of the (1-phi) term
     integer :: &
       split = 0                                                                                     !< 0 none, 1 volumetric-deviatoric (Amor 2009), 2 spectral (Miehe 2010)
@@ -77,6 +81,8 @@ module function isobrittle_damask2_init() result(mySources)
 
         prm%W_crit = src%get_asReal('W_crit')
         prm%N      = src%get_asReal('N')
+        prm%W_0    = src%get_asReal('W_0',defaultVal=0.0_pREAL)
+        if (prm%W_0 > 0.0_pREAL) print'(1x,a,es12.4,a)', 'onset threshold W_0 =',prm%W_0,' J/m^3: r_W = <2 psi_drive - W_0>+ / W_crit'
         select case (src%get_asStr('split',defaultVal='none'))
           case ('none')
             prm%split = 0
@@ -104,6 +110,7 @@ module function isobrittle_damask2_init() result(mySources)
 
         if (prm%W_crit <= 0.0_pREAL) extmsg = trim(extmsg)//' W_crit'
         if (prm%N < 1.0_pREAL)       extmsg = trim(extmsg)//' N'
+        if (prm%W_0 < 0.0_pREAL)     extmsg = trim(extmsg)//' W_0'
 
         Nmembers = count(material_ID_phase==ph)
         call phase_allocateState(damageState(ph),Nmembers,1,0,1)
@@ -124,7 +131,7 @@ end function isobrittle_damask2_init
 
 
 !--------------------------------------------------------------------------------------------------
-!> @brief History update: state = max(2 eps:C:eps/W_crit, state at start of increment).
+!> @brief History update: state = max(<2 eps:C:eps - W_0>+/W_crit, state at start of increment).
 !--------------------------------------------------------------------------------------------------
 module subroutine isobrittle_damask2_deltaState(C, Fe, ph,en)
 
@@ -141,7 +148,7 @@ module subroutine isobrittle_damask2_deltaState(C, Fe, ph,en)
   real(pREAL), dimension(3) :: &
     E_i
   real(pREAL) :: &
-    r_W, K, G, trE
+    d, r_W, K, G, trE
 
 
   E = 0.5_pREAL*(matmul(transpose(Fe),Fe)-math_I3)
@@ -154,15 +161,16 @@ module subroutine isobrittle_damask2_deltaState(C, Fe, ph,en)
       G = C(4,4)
       trE = math_trace33(E)
       E_dev = E - trE/3.0_pREAL*math_I3
-      r_W = 2.0_pREAL*(K*max(trE,0.0_pREAL)**2 + 2.0_pREAL*G*sum(E_dev*E_dev))/prm%W_crit         ! eps:C:eps = K trE^2 + 2G dev:dev (isotropic); compressive volumetric part removed
+      d = 2.0_pREAL*(K*max(trE,0.0_pREAL)**2 + 2.0_pREAL*G*sum(E_dev*E_dev))                      ! eps:C:eps = K trE^2 + 2G dev:dev (isotropic); compressive volumetric part removed
     elseif (prm%split == 2) then
       trE = math_trace33(E)
       E_i = math_eigvalsh33(E)
-      r_W = 2.0_pREAL*(C(1,2)*max(trE,0.0_pREAL)**2 &
-                     + 2.0_pREAL*C(4,4)*sum(max(E_i,0.0_pREAL)**2))/prm%W_crit                     ! eps:C:eps = lambda trE^2 + 2mu sum E_i^2 (isotropic); compressive parts removed
+      d = 2.0_pREAL*(C(1,2)*max(trE,0.0_pREAL)**2 &
+                   + 2.0_pREAL*C(4,4)*sum(max(E_i,0.0_pREAL)**2))                                  ! eps:C:eps = lambda trE^2 + 2mu sum E_i^2 (isotropic); compressive parts removed
     else
-      r_W = 2.0_pREAL*dot_product(epsilon,matmul(C,epsilon))/prm%W_crit
+      d = 2.0_pREAL*dot_product(epsilon,matmul(C,epsilon))
     end if
+    r_W = max(d - prm%W_0, 0.0_pREAL)/prm%W_crit                                                    ! onset threshold; W_0 = 0: d/W_crit exactly (d >= 0)
     dlt%r_W(en) = max(r_W, damageState(ph)%state0(1,en)) - stt%r_W(en)
 
   end associate
